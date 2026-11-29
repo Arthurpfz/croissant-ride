@@ -1,8 +1,9 @@
 // One-off build of worlds/routes/galibier/ from IGN open data (Licence Ouverte 2.0): the D902 from Valloire to the
-// summit (BD TOPO, with its surveyed heights), the terrain around it (RGE ALTI), aerial photos of that terrain
-// (ORTHO-EXPRESS) and what stands on it (BD TOPO buildings, forest, place names, the tunnel).
+// summit (BD TOPO), its heights and the terrain around it (LiDAR HD, RGE ALTI where LiDAR has none), aerial photos of
+// that terrain (ORTHO-EXPRESS) and what stands on it (BD TOPO buildings, forest, place names, the tunnel).
 // Run: node scripts/galibier.mjs (`--scenery` keeps the road and heights on disk and rebuilds only the photos and
-// scenery; these need sharp, which is not a dependency of the app: npm i --no-save sharp)
+// scenery; these need sharp, which is not a dependency of the app: npm i --no-save sharp. `--heights` keeps the road,
+// photos and scenery on disk and rebuilds only the heights)
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
 const OUT = new URL('../worlds/routes/galibier/', import.meta.url);
@@ -62,10 +63,72 @@ const at = (d) => {
 const line = Array.from({ length: Math.floor(L / 10) + 1 }, (_, i) => at(Math.min(L, i * 10)));
 line[line.length - 1] = at(L);
 
+// heights: LiDAR HD's bare ground, RGE ALTI where LiDAR has none (−99999). Within 0.3 m of each other here, but both
+// a few metres off BD TOPO's own road heights in places.
+const ALTI = 'https://data.geopf.fr/altimetrie/1.0/calcul/alti/rest/elevation.json';
+async function heights(xz, resource = 'ign_lidar_hd_mnt_mono_wld') {
+  const body = JSON.stringify({
+    lon: xz.map(([x]) => (lon0 + x / kx).toFixed(7)).join('|'), lat: xz.map(([, z]) => (lat0 - z / kz).toFixed(7)).join('|'),
+    resource, zonly: 'true', delimiter: '|',
+  });
+  for (let tries = 0; ; tries++) {
+    try {
+      const r = await fetch(ALTI, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+      if (r.ok) {
+        const h = (await r.json()).elevations, gaps = xz.filter((_, i) => h[i] < -100);
+        if (gaps.length && resource !== 'ign_rge_alti_wld') {
+          const fill = await heights(gaps, 'ign_rge_alti_wld');
+          let k = 0;
+          h.forEach((v, i) => { if (v < -100) h[i] = fill[k++]; });
+        }
+        return h;
+      }
+      if (tries > 4) throw new Error(`altimetry ${r.status}`);
+    } catch (err) { if (tries > 4) throw err; }
+    await new Promise((res) => setTimeout(res, 1000 * (tries + 1)));
+  }
+}
+async function many(xz, label) { // 5000 points a request, 3 at a time: the API allows 5 a second
+  const out = new Float64Array(xz.length), BATCH = 5000, n = Math.ceil(xz.length / BATCH);
+  for (let b = 0; b < n; b += 3) {
+    await Promise.all(Array.from({ length: Math.min(3, n - b) }, async (_, k) => {
+      out.set(await heights(xz.slice((b + k) * BATCH, (b + k + 1) * BATCH)), (b + k) * BATCH);
+    }));
+    process.stdout.write(`\r${label} ${Math.min(100, Math.round(((b + 3) / n) * 100))} %`);
+  }
+  process.stdout.write('\n');
+  return out;
+}
+
+// the road's height every 10 m from LiDAR. On a bridge LiDAR has the stream bed under it (the deck isn't ground), so
+// bridges (BD TOPO pieces above the ground) take a straight line between the heights at their two ends.
+const kept = process.argv.some((a) => a === '--scenery' || a === '--heights') ? JSON.parse(readFileSync(new URL('route.json', OUT))) : null;
+const road = kept?.line ?? line.map(([x, z]) => [+x.toFixed(1), +z.toFixed(1)]);
+const bridges = features.filter((f) => +f.properties.position_par_rapport_au_sol > 0).map((f) => f.geometry.coordinates.map(local));
+const offSegment = ([x, z], [ax, az], [bx, bz]) => {
+  const dx = bx - ax, dz = bz - az, t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+  return Math.hypot(x - ax - t * dx, z - az - t * dz);
+};
+const onBridge = road.map((p) => bridges.some((c) => c.slice(1).some((b, i) => offSegment(p, c[i], b) < 2)));
+const roadH = Array.from(await many(road, 'road'));
+for (let i = 0; i < road.length; i++) {
+  if (!onBridge[i]) continue;
+  let j = i;
+  while (j < road.length && onBridge[j]) j++;
+  const a = Math.max(0, i - 1), b = Math.min(road.length - 1, j);
+  for (let k = i; k < j; k++) roadH[k] = roadH[a] + ((roadH[b] - roadH[a]) * (k - a)) / (b - a || 1);
+  i = j;
+}
+console.log(`${onBridge.filter(Boolean).length} road points on ${bridges.length} bridges`);
+const along = [0];
+for (let i = 1; i < road.length; i++) along.push(along[i - 1] + Math.hypot(road[i][0] - road[i - 1][0], road[i][1] - road[i - 1][1]));
+const roadL = along.at(-1);
+const hAt = (d) => { const i = Math.max(1, along.findIndex((a) => a >= d)), t = (d - along[i - 1]) / (along[i] - along[i - 1] || 1); return roadH[i - 1] + (roadH[i] - roadH[i - 1]) * t; };
+
 // heights every 20 m, smoothed over ~100 m (Gaussian, σ 40 m) so the trainer's resistance doesn't jerk; past each end
 // the road is mirrored through the end point, so the start and summit keep their real height and gradient
-const raw = Array.from({ length: Math.round(L / 20) + 1 }, (_, i) => at((i / Math.round(L / 20)) * L)[2]);
-const step = L / (raw.length - 1), sigma = 40 / step, n = raw.length - 1;
+const raw = Array.from({ length: Math.round(roadL / 20) + 1 }, (_, i) => hAt((i / Math.round(roadL / 20)) * roadL));
+const step = roadL / (raw.length - 1), sigma = 40 / step, n = raw.length - 1;
 const pad = (j) => (j < 0 ? 2 * raw[0] - raw[-j] : j > n ? 2 * raw[n] - raw[2 * n - j] : raw[j]);
 const elevation = raw.map((_, i) => {
   let s = 0, w = 0;
@@ -80,10 +143,10 @@ const elevation = raw.map((_, i) => {
 const e = (d) => { const t = d / step, i = Math.min(elevation.length - 2, Math.floor(t)); return elevation[i] + (elevation[i + 1] - elevation[i]) * (t - i); };
 let up = 0, maxKm = 0, maxGrade = 0;
 for (let i = 1; i < elevation.length; i++) up += Math.max(0, elevation[i] - elevation[i - 1]);
-for (let d = 0; d + 100 <= L; d += 20) maxGrade = Math.max(maxGrade, (e(d + 100) - e(d)));
-console.log(`length ${(L / 1000).toFixed(2)} km · ${elevation[0]} → ${elevation.at(-1)} m · up ${up.toFixed(0)} m · avg ${(((elevation.at(-1) - elevation[0]) / L) * 100).toFixed(2)} % · steepest 100 m ${maxGrade.toFixed(1)} %`);
-for (let k = 0; k < L / 1000; k++) {
-  const a = k * 1000, b = Math.min(L, a + 1000), g = ((e(b) - e(a)) / (b - a)) * 100;
+for (let d = 0; d + 100 <= roadL; d += 20) maxGrade = Math.max(maxGrade, (e(d + 100) - e(d)));
+console.log(`length ${(roadL / 1000).toFixed(2)} km · ${elevation[0]} → ${elevation.at(-1)} m · up ${up.toFixed(0)} m · avg ${(((elevation.at(-1) - elevation[0]) / roadL) * 100).toFixed(2)} % · steepest 100 m ${maxGrade.toFixed(1)} %`);
+for (let k = 0; k < roadL / 1000; k++) {
+  const a = k * 1000, b = Math.min(roadL, a + 1000), g = ((e(b) - e(a)) / (b - a)) * 100;
   maxKm = Math.max(maxKm, g);
   console.log(`km ${String(k + 1).padStart(2)}  ${e(a).toFixed(0)} m  ${g.toFixed(1)} %`);
 }
@@ -91,49 +154,63 @@ console.log(`steepest km ${maxKm.toFixed(1)} %`);
 
 if (process.argv.includes('--road')) process.exit(0);
 
-// --- terrain: RGE ALTI heights on a fine grid round the road and a coarse one out to the far peaks ----------------
-// Stored as Uint16 decimetres, row by row (z), west → east (x).
-const ALTI = 'https://data.geopf.fr/altimetrie/1.0/calcul/alti/rest/elevation.json';
-async function heights(xz) {
-  const body = JSON.stringify({
-    lon: xz.map(([x]) => (lon0 + x / kx).toFixed(6)).join('|'), lat: xz.map(([, z]) => (lat0 - z / kz).toFixed(6)).join('|'),
-    resource: 'ign_rge_alti_wld', zonly: 'true', delimiter: '|',
-  });
-  for (let tries = 0; ; tries++) {
-    try {
-      const r = await fetch(ALTI, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
-      if (r.ok) return (await r.json()).elevations;
-      if (tries > 4) throw new Error(`altimetry ${r.status}`);
-    } catch (err) { if (tries > 4) throw err; }
-    await new Promise((res) => setTimeout(res, 1000 * (tries + 1)));
-  }
-}
-async function grid(file, x0, z0, nx, nz, cell) {
-  const xz = [];
-  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) xz.push([x0 + i * cell, z0 + j * cell]);
-  const out = new Uint16Array(xz.length), BATCH = 5000;
-  const batches = Array.from({ length: Math.ceil(xz.length / BATCH) }, (_, b) => b);
+// --- terrain: heights on a fine grid round the road and a coarse one out to the far peaks, plus a 5 m one beside the
+// road for the strip there (`sparse`: only cells within ROADSIDE m of the road). Stored as Uint16 decimetres, row by
+// row (z), west → east (x); a sparse grid's rows are [number of runs, then per run: first column, length, heights].
+async function grid(file, x0, z0, nx, nz, cell, keep) {
+  const xz = [], at = [];
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) if (!keep || keep[j * nx + i]) { xz.push([x0 + i * cell, z0 + j * cell]); at.push(j * nx + i); }
+  const h = await many(xz, file), full = new Uint16Array(nx * nz);
   let missing = 0;
-  for (let b = 0; b < batches.length; b += 3) { // 3 requests at a time: the API allows 5 a second
-    await Promise.all(batches.slice(b, b + 3).map(async (k) => {
-      const h = await heights(xz.slice(k * BATCH, (k + 1) * BATCH));
-      h.forEach((v, i) => { if (v < -100) missing++; out[k * BATCH + i] = Math.max(0, Math.round(v * 10)); });
-    }));
-    process.stdout.write(`\r${file} ${Math.min(100, Math.round(((b + 3) / batches.length) * 100))} %`);
+  h.forEach((v, k) => { if (v < -100) missing++; full[at[k]] = Math.max(0, Math.round(v * 10)); });
+  let out = full;
+  if (keep) {
+    const rows = [];
+    for (let j = 0; j < nz; j++) {
+      const runs = [];
+      for (let i = 0; i < nx; i++) if (keep[j * nx + i] && (i === 0 || !keep[j * nx + i - 1])) runs.push(i);
+      rows.push(runs.length);
+      for (const i0 of runs) {
+        let n = 0;
+        while (i0 + n < nx && keep[j * nx + i0 + n]) n++;
+        rows.push(i0, n, ...full.subarray(j * nx + i0, j * nx + i0 + n));
+      }
+    }
+    out = Uint16Array.from(rows);
   }
-  console.log(`  ${nx}×${nz} @ ${cell} m, ${missing} missing`);
+  console.log(`${file}  ${nx}×${nz} @ ${cell} m, ${xz.length} points, ${missing} missing, ${(out.byteLength / 1024).toFixed(0)} KB`);
   writeFileSync(new URL(file, OUT), out);
-  return { file, x0, z0, nx, nz, cell };
+  return { file, x0, z0, nx, nz, cell, ...(keep && { sparse: true }) };
 }
 mkdirSync(OUT, { recursive: true });
 // --scenery: the road and heights on disk stay as they are (IGN's data moves a little from one edition to the next)
-const kept = process.argv.includes('--scenery') ? JSON.parse(readFileSync(new URL('route.json', OUT))) : null;
-const road = kept?.line ?? line.map(([x, z]) => [+x.toFixed(1), +z.toFixed(1)]);
+const keepHeights = process.argv.includes('--scenery');
 const xs = road.map(([x]) => x), zs = road.map(([, z]) => z), snap = (v, c) => Math.floor(v / c) * c;
 const FINE = 15, M = 600, fx = snap(Math.min(...xs) - M, FINE), fz = snap(Math.min(...zs) - M, FINE);
-const fine = kept?.terrain[0] ?? await grid('fine.bin', fx, fz, Math.ceil((Math.max(...xs) + M - fx) / FINE) + 1, Math.ceil((Math.max(...zs) + M - fz) / FINE) + 1, FINE);
+const fine = keepHeights ? kept.terrain[0] : await grid('fine.bin', fx, fz, Math.ceil((Math.max(...xs) + M - fx) / FINE) + 1, Math.ceil((Math.max(...zs) + M - fz) / FINE) + 1, FINE);
 const COARSE = 100, H = 18000, cx = snap((Math.min(...xs) + Math.max(...xs)) / 2 - H, COARSE), cz = snap((Math.min(...zs) + Math.max(...zs)) / 2 - H, COARSE);
-const coarse = kept?.terrain[1] ?? await grid('coarse.bin', cx, cz, (2 * H) / COARSE + 1, (2 * H) / COARSE + 1, COARSE);
+const coarse = keepHeights ? kept.terrain[1] : await grid('coarse.bin', cx, cz, (2 * H) / COARSE + 1, (2 * H) / COARSE + 1, COARSE);
+const ROAD = 5, ROADSIDE = 130, rx = snap(Math.min(...xs) - ROADSIDE, ROAD), rz = snap(Math.min(...zs) - ROADSIDE, ROAD);
+const rnx = Math.ceil((Math.max(...xs) + ROADSIDE - rx) / ROAD) + 1, rnz = Math.ceil((Math.max(...zs) + ROADSIDE - rz) / ROAD) + 1;
+const near = new Uint8Array(rnx * rnz), reach = Math.ceil(ROADSIDE / ROAD); // a disc round every road point (10 m apart)
+for (const [x, z] of road) {
+  const ci = Math.round((x - rx) / ROAD), cj = Math.round((z - rz) / ROAD);
+  for (let j = Math.max(0, cj - reach); j <= Math.min(rnz - 1, cj + reach); j++) for (let i = Math.max(0, ci - reach); i <= Math.min(rnx - 1, ci + reach); i++) {
+    if (Math.hypot(rx + i * ROAD - x, rz + j * ROAD - z) <= ROADSIDE) near[j * rnx + i] = 1;
+  }
+}
+const roadside = keepHeights ? kept.terrain[2] : await grid('roadside.bin', rx, rz, rnx, rnz, ROAD, near);
+const save = () => writeFileSync(new URL('route.json', OUT), JSON.stringify({
+  name: 'Col du Galibier', oneWay: true, skin: 'le-col',
+  licence: 'Licence Ouverte 2.0 (Etalab)', credit: 'Contains IGN data: BD TOPO®, LiDAR HD, RGE ALTI®, ORTHO-EXPRESS (2026)',
+  terrain: [fine, coarse, roadside], scenery: 'scenery.json',
+  line: road, elevation: keepHeights ? kept.elevation : elevation,
+}));
+if (process.argv.includes('--heights')) { // photos and scenery stay: they hang on the road and grid rectangles, not on heights
+  [fine.photo, coarse.photo] = [kept.terrain[0].photo, kept.terrain[1].photo];
+  save();
+  process.exit(0);
+}
 
 // --- photos: an aerial photo of each grid's rectangle, north up ---------------------------------------------------
 // ORTHO-EXPRESS is one flight per département, so one light and one season across the whole climb (the yearly
@@ -258,9 +335,4 @@ const tunnel = [Math.round(bore[0][0]), Math.round(bore[0][1]), Math.round((Math
 writeFileSync(new URL('scenery.json', OUT), JSON.stringify({ buildings, places, tunnel, forest: Buffer.from(forest).toString('base64') }));
 console.log(`scenery  ${buildings.length} buildings, ${wooded} wooded cells, tunnel ${nearRoad(tunnel[0], tunnel[1]).dist.toFixed(0)} m off the road at ${nearRoad(tunnel[0], tunnel[1]).at} m, places:`, places);
 
-writeFileSync(new URL('route.json', OUT), JSON.stringify({
-  name: 'Col du Galibier', oneWay: true, skin: 'le-col',
-  licence: 'Licence Ouverte 2.0 (Etalab)', credit: 'Contains IGN data: BD TOPO®, RGE ALTI®, ORTHO-EXPRESS (2026)',
-  terrain: [fine, coarse], scenery: 'scenery.json',
-  line: road, elevation: kept?.elevation ?? elevation,
-}));
+save();

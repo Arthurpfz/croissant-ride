@@ -93,7 +93,7 @@ sensorButton('c-pm', powerMeter, connectPowerMeter);
 sensorButton('c-click', click, connectClick);
 
 $('s-forget').onclick = () => { if (confirm('Forget the remembered trainer and sensors? You will pair them again.')) forgetDevices(); };
-$('s-forget').hidden = SIM;
+$('s-forget').parentElement!.hidden = SIM || !navigator.bluetooth; // nothing to forget without Bluetooth
 
 // reconnect the devices chosen on a previous visit (no picker needed); the chips show the same states as a click
 if (!SIM) reconnectRemembered([

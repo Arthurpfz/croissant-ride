@@ -25,7 +25,7 @@ function fields(v: DataView, o: number) {
   return out;
 }
 
-export const connectClick = (device?: BluetoothDevice) =>
+export const connectClick = (device?: BluetoothDevice, signal?: AbortSignal) =>
   connectSensor(click, [{ manufacturerData: [{ companyIdentifier: ZWIFT_ID }] }, { namePrefix: 'Zwift Click' }], async (server) => {
     let svc: BluetoothRemoteGATTService | undefined;
     for (const u of ZWIFT_SERVICES) svc ??= await server.getPrimaryService(uuid(u)).catch(() => undefined);
@@ -56,4 +56,4 @@ export const connectClick = (device?: BluetoothDevice) =>
       server.disconnect();
       throw new Error('This Zwift controller only works over Zwift’s encrypted link, which Croissant Ride doesn’t support (Zwift’s terms forbid getting around it). The original Zwift Click works.');
     }
-  }, device);
+  }, device, signal);

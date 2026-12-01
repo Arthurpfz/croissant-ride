@@ -40,7 +40,7 @@ const io: TrainerIO = {
   hr: (bpm) => { if (hrStrap.status === 'idle') reading(trainer, 'hr', bpm); },
 };
 
-export const connectTrainer = (device?: BluetoothDevice) =>
+export const connectTrainer = (device?: BluetoothDevice, signal?: AbortSignal) =>
   connectSensor(trainer, drivers.map((d) => d.service), async (server) => {
     // ask for each driver's service directly: Bluefy reports service UUIDs in its own format (uppercase/short)
     let d: TrainerDriver | undefined;
@@ -50,7 +50,7 @@ export const connectTrainer = (device?: BluetoothDevice) =>
     await d.setup(server, io, !OBSERVE);
     active = d;
     if (DEBUG) console.info('trainer driver', d.name);
-  }, device);
+  }, device, signal);
 
 // ?sim=1: the simulated trainer goes through the same plug as a real one
 export function useSimulator(mute: Set<string>) {

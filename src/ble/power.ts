@@ -39,7 +39,7 @@ export function cscCrank(v: DataView): [number, number] | null {
 export let measuresPower = false; // false for a cadence-only sensor
 
 // "Cadence" slot: a power meter (Cycling Power) or a plain cadence sensor (CSC)
-export const connectPowerMeter = (device?: BluetoothDevice) =>
+export const connectPowerMeter = (device?: BluetoothDevice, signal?: AbortSignal) =>
   connectSensor(powerMeter, ['cycling_power', 'cycling_speed_and_cadence'], async (server) => {
     const cad = crankCadence((rpm) => reading(powerMeter, 'cadence', rpm));
     try {
@@ -56,4 +56,4 @@ export const connectPowerMeter = (device?: BluetoothDevice) =>
         if (c) cad(...c);
       });
     }
-  }, device);
+  }, device, signal);

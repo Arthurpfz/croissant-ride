@@ -31,6 +31,7 @@ export async function connectSensor(
   service: BluetoothServiceUUID | BluetoothServiceUUID[] | BluetoothLEScanFilter[], // picker lists devices with any of these services (or matching these filters)
   setup: (server: BluetoothRemoteGATTServer) => Promise<void>,
   device?: BluetoothDevice,
+  signal?: AbortSignal, // set by an automatic reconnect: once it is given up, the connection is dropped, never kept
 ): Promise<BluetoothDevice> {
   const set = (s: Status) => { sensor.status = s; sensor.onStatus?.(s); };
   device ??= await navigator.bluetooth.requestDevice({
@@ -40,9 +41,13 @@ export async function connectSensor(
   const dev = device;
   sensor.name = dev.name ?? 'device';
   let ever = false; // only a device that once worked is reconnected
+  const given = () => { if (signal?.aborted) throw new Error('reconnect given up'); };
   const open = async () => {
+    given();
     set('connecting');
     const server = await dev.gatt!.connect();
+    if (signal?.aborted) dev.gatt!.disconnect();
+    given();
     if (DEBUG) ((window as any).gatt ??= {})[sensor.name] = server;
     await setup(server);
     set('connected');
@@ -60,7 +65,7 @@ export async function connectSensor(
   try {
     // Chrome on Android often fails the first GATT operations after pairing: try once more on a fresh connection
     await open().catch(async () => { dev.gatt!.disconnect(); await new Promise((r) => setTimeout(r, 1000)); await open(); });
-  } catch (e) { if (!ever) set('idle'); throw e; }
+  } catch (e) { if (!ever && !signal?.aborted) set('idle'); throw e; }
   return dev;
 }
 
@@ -72,14 +77,15 @@ const remember = (role: string, id: string) => {
 };
 
 // Reconnect the devices granted on a previous visit (Chrome's getDevices; desktop Chrome may need
-// chrome://flags/#enable-web-bluetooth-new-permissions-backend). Each one waits until it is advertising (10 s at
-// most), then goes through the usual connect path; otherwise the chip falls back to "Tap to pair".
+// chrome://flags/#enable-web-bluetooth-new-permissions-backend). Each one waits until it is advertising (when the
+// browser can tell), then goes through the usual connect path. 10 s at most for both, or a tap on the chip, ends the
+// attempt: the chip falls back to "Tap to pair" and a connection still on its way is dropped.
 // Does nothing without getDevices.
 const WAIT_MS = 10_000;
-const waiting = new Map<Sensor, AbortController>();
+const waiting = new Map<Sensor, () => void>(); // sensor → ends its automatic reconnect
 const idle = (s: Sensor) => { s.status = 'idle'; s.onStatus?.('idle'); };
 
-export async function reconnectRemembered(roles: { sensor: Sensor; connect: (d: BluetoothDevice) => Promise<unknown> }[]) {
+export async function reconnectRemembered(roles: { sensor: Sensor; connect: (d: BluetoothDevice, signal: AbortSignal) => Promise<unknown> }[]) {
   if (!navigator.bluetooth?.getDevices) return;
   let devs: BluetoothDevice[];
   try { devs = await navigator.bluetooth.getDevices(); } catch { return; }
@@ -88,33 +94,36 @@ export async function reconnectRemembered(roles: { sensor: Sensor; connect: (d: 
     const dev = devs.find((d) => d.id === ids[sensor.role]);
     if (!dev) continue;
     const stop = new AbortController();
-    waiting.set(sensor, stop);
+    const end = () => {
+      if (stop.signal.aborted) return;
+      stop.abort();
+      if (sensor.status !== 'connected') { idle(sensor); dev.gatt?.disconnect(); } // also cuts a connect still pending
+    };
+    const timer = setTimeout(end, WAIT_MS);
+    waiting.set(sensor, end);
     (async () => {
       sensor.name = dev.name ?? 'device';
       sensor.status = 'connecting'; sensor.onStatus?.('connecting');
       if (dev.watchAdvertisements) {
+        const watch = new AbortController();
+        stop.signal.addEventListener('abort', () => watch.abort());
         const seen = await new Promise<boolean>((done) => {
-          const timer = setTimeout(() => { stop.abort(); done(false); }, WAIT_MS);
-          stop.signal.addEventListener('abort', () => { clearTimeout(timer); done(false); });
-          dev.addEventListener('advertisementreceived', () => { clearTimeout(timer); done(true); }, { once: true });
-          dev.watchAdvertisements({ signal: stop.signal }).catch(() => done(false));
+          watch.signal.addEventListener('abort', () => done(false));
+          dev.addEventListener('advertisementreceived', () => done(true), { once: true });
+          dev.watchAdvertisements({ signal: watch.signal }).catch(() => done(false));
         });
-        stop.abort(); // stop watching either way
-        if (!seen) throw new Error('not seen');
+        watch.abort(); // stop watching either way
+        if (!seen) return end();
       }
-      if ((sensor.status as Status) === 'connected') return; // the rider paired it by hand meanwhile
-      await connect(dev);
-    })().catch(() => { if (sensor.status !== 'connected') idle(sensor); }).finally(() => waiting.delete(sensor));
+      if (stop.signal.aborted || (sensor.status as Status) === 'connected') return; // given up, or paired by hand meanwhile
+      await connect(dev, stop.signal);
+    })().catch(() => { if (!stop.signal.aborted) idle(sensor); }).finally(() => { clearTimeout(timer); waiting.delete(sensor); });
   }
 }
 
 // a tap on a chip wins over the automatic reconnect of that sensor
 export function cancelReconnect(sensor: Sensor) {
-  const stop = waiting.get(sensor);
-  if (!stop) return;
-  waiting.delete(sensor);
-  stop.abort();
-  if (sensor.status !== 'connected') idle(sensor);
+  waiting.get(sensor)?.();
 }
 
 // "Forget devices": drop the remembered roles and Chrome's grants for this site, then start clean

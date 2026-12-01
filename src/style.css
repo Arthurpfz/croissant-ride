@@ -340,4 +340,5 @@ body.mini { height: 100vh; display: grid; grid-template-columns: auto minmax(0, 
   #controls { left: calc(var(--wo-w) + var(--inset) * 2); right: var(--inset); transform: none; justify-content: center; flex-wrap: wrap; }
 }
 
-.forget { margin: 4px 0 0; text-align: right; font-size: 0.85em; opacity: 0.8; }
+.forget { margin: var(--space-2) 0 0; text-align: right; font-size: var(--fs-caption); color: var(--muted); }
+.forget[hidden] { display: none; }

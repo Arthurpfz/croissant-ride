@@ -2,6 +2,7 @@
 // (like the other settings) and is sent only to intervals.icu. https://intervals.icu/api/v1/docs
 const BASE = 'https://intervals.icu/api/v1/athlete/0'; // athlete 0 = the owner of the key
 const KEY = 'intervals-key';
+const isRide = (type?: string) => !type || type.endsWith('Ride'); // Ride, VirtualRide, GravelRide, MountainBikeRide…
 
 export interface PlannedWorkout { id: number; name: string; date: string; secs: number; done: boolean }
 export interface Calendar { today: PlannedWorkout[]; late: PlannedWorkout[]; upcoming: PlannedWorkout[]; done: PlannedWorkout[] }
@@ -31,7 +32,8 @@ export async function calendar(): Promise<Calendar> {
   ]);
   const paired = new Set<number>(acts.map((a: { paired_event_id?: number }) => a.paired_event_id).filter(Boolean));
   const cal: Calendar = { today: [], late: [], upcoming: [], done: [] };
-  for (const e of events.filter((x: { category: string }) => x.category === 'WORKOUT')) {
+  // bike sessions only: a triathlete's calendar also holds runs and swims
+  for (const e of events.filter((x: { category: string; type?: string }) => x.category === 'WORKOUT' && isRide(x.type))) {
     const w: PlannedWorkout = { id: e.id, name: e.name, date: String(e.start_date_local).slice(0, 10), secs: e.moving_time ?? 0, done: paired.has(e.id) };
     (w.done ? cal.done : w.date === today ? cal.today : w.date < today ? cal.late : cal.upcoming).push(w);
   }

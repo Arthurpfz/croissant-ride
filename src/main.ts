@@ -155,8 +155,10 @@ async function syncIcu() {
   icuBox.hidden = !icu.getKey();
   if (icuBox.hidden) return;
   icuBox.textContent = 'Loading your Intervals.icu calendar…';
+  const key = icu.getKey(); // a reply for a key changed meanwhile is dropped
   try {
     const [p, cal] = await Promise.all([icu.profile(), icu.calendar()]);
+    if (icu.getKey() !== key) return;
     if (p.ftp) { settings.ftp = Math.round(p.ftp); ftpIn.value = String(settings.ftp); }
     if (p.weight) { settings.weight = p.weight; showWeight(); }
     if (p.ftp || p.weight) { settings.save(); wkg(); }
@@ -182,7 +184,7 @@ async function syncIcu() {
       icuBox.append(Object.assign(document.createElement('small'), { className: 'label', textContent: title }), row);
     }
     if (!icuBox.children.length) icuBox.textContent = 'No planned workouts in the next or last 14 days.';
-  } catch (e) { icuBox.textContent = (e as Error).message; }
+  } catch (e) { if (icu.getKey() === key) icuBox.textContent = (e as Error).message; }
 }
 // a click loads the planned workout as a .zwo and rides it like an imported session; "Done" ones are redone, unpaired.
 // A planned workout named like the built-in ramp test rides that test, so it ends on failure and proposes the FTP.
@@ -190,7 +192,7 @@ const planned = new Map<number, Promise<Workout>>(); // event id → its workout
 function plannedWorkout(x: icu.PlannedWorkout): Promise<Workout> {
   const ramp = workouts.find((r) => r.test === 'ramp');
   if (ramp && x.name.toLowerCase().startsWith(ramp.name.toLowerCase())) return Promise.resolve(ramp);
-  if (!planned.has(x.id)) planned.set(x.id, icu.zwo(x.id).then((z) => ({ ...parseZwo(z, x.name), name: x.name })));
+  if (!planned.has(x.id)) planned.set(x.id, icu.zwo(x.id).then((z) => ({ ...parseZwo(z, x.name), id: `icu-${x.id}`, name: x.name })));
   return planned.get(x.id)!;
 }
 async function startPlanned(x: icu.PlannedWorkout) {
@@ -292,6 +294,12 @@ else if (saved) {
 }
 
 // --- ride --------------------------------------------------------------------
+// Umami events, only where the host turned Umami on: which channel brings riders, not just visitors.
+// Built-in session id (imported ones as "imported", their names can be personal) and minutes ridden, nothing else.
+const track = (event: string, data: Record<string, string | number | boolean>) =>
+  (window as { umami?: { track(e: string, d: object): void } }).umami?.track(event, data);
+const sessionId = (w: Workout) => (w.id.startsWith('zwo-') ? 'imported' : w.id.startsWith('icu-') ? 'intervals' : w.id);
+
 async function startRide(w: Workout, eventId?: number) {
   if (!SIM && [trainer, hrStrap, powerMeter].every((s) => s.status === 'idle')) {
     if (confirm('No sensors connected. Continue in demo mode? The trainer, heart rate and rider will be simulated.')) location.search = `?demo=1&w=${encodeURIComponent(w.id)}`;
@@ -307,6 +315,7 @@ async function startRide(w: Workout, eventId?: number) {
   pairedEvent = eventId;
   rec.start(`Croissant Ride — ${w.name}${DEMO ? DEMO_TAG : ''}`);
   ride.start(w);
+  track('ride-start', { workout: sessionId(w), demo: DEMO });
   $('start').hidden = true;
   $('hud').hidden = false;
   hud.refreshSteps();
@@ -529,6 +538,7 @@ function finish() {
   const r = rec.recording();
   if (!r.samples.length) { home(); return; }
   const st = rec.stats();
+  track('ride-finish', { workout: sessionId(ride.workout), demo: DEMO, minutes: Math.round(st.secs / 60) });
   $('hud').hidden = true;
   $('start').hidden = true; // still up when finishing a recovered ride
   $('summary').hidden = false;
@@ -569,10 +579,11 @@ function finish() {
   // with an Intervals.icu key, the ride goes up by itself (the "Post to" buttons stay as they are)
   const icuNote = $('sum-icu');
   icuNote.hidden = DEMO || !icu.getKey();
-  if (!icuNote.hidden) {
+  if (!icuNote.hidden && st.secs < 300) icuNote.textContent = 'Under 5 minutes, so not sent to Intervals.icu. Post it below if you want it.';
+  else if (!icuNote.hidden) {
     icuNote.textContent = 'Sending to Intervals.icu…';
     icu.upload(fit, $('sum-title').textContent!, pairedEvent).then(
-      () => { icuNote.textContent = 'Sent to Intervals.icu ✓'; downloaded = true; }, // safe to leave: the ride is posted
+      () => { icuNote.textContent = 'Sent to Intervals.icu ✓'; rec.clearSaved(); downloaded = true; }, // posted: nothing to recover, safe to leave
       (e) => { icuNote.textContent = `Not sent to Intervals.icu: ${e.message}`; });
   }
   const caption = [

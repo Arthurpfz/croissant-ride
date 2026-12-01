@@ -231,6 +231,12 @@ else if (saved) {
 }
 
 // --- ride --------------------------------------------------------------------
+// Umami events, only where the host turned Umami on: which channel brings riders, not just visitors.
+// Built-in session id (imported ones as "imported", their names can be personal) and minutes ridden, nothing else.
+const track = (event: string, data: Record<string, string | number | boolean>) =>
+  (window as { umami?: { track(e: string, d: object): void } }).umami?.track(event, data);
+const sessionId = (w: Workout) => (w.id.startsWith('zwo-') ? 'imported' : w.id);
+
 async function startRide(w: Workout) {
   if (!SIM && [trainer, hrStrap, powerMeter].every((s) => s.status === 'idle')) {
     if (confirm('No sensors connected. Continue in demo mode? The trainer, heart rate and rider will be simulated.')) location.search = `?demo=1&w=${encodeURIComponent(w.id)}`;
@@ -245,6 +251,7 @@ async function startRide(w: Workout) {
   if (route?.data !== r || world.skin !== s) await world.show(r, s);
   rec.start(`Croissant Ride — ${w.name}${DEMO ? DEMO_TAG : ''}`);
   ride.start(w);
+  track('ride-start', { workout: sessionId(w), demo: DEMO });
   $('start').hidden = true;
   $('hud').hidden = false;
   hud.refreshSteps();
@@ -467,6 +474,7 @@ function finish() {
   const r = rec.recording();
   if (!r.samples.length) { home(); return; }
   const st = rec.stats();
+  track('ride-finish', { workout: sessionId(ride.workout), demo: DEMO, minutes: Math.round(st.secs / 60) });
   $('hud').hidden = true;
   $('start').hidden = true; // still up when finishing a recovered ride
   $('summary').hidden = false;

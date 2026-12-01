@@ -18,6 +18,7 @@ import { summaryCharts } from './summary';
 import { bindActions, all as allActions } from './actions';
 import { services } from './post';
 import { parseZwo, loadImported, saveImported } from './zwo';
+import * as icu from './intervals';
 
 const params = new URLSearchParams(location.search);
 // demo: a visitor with no sensors picked a workout and chose to ride the simulator; leaving the ride leaves the demo
@@ -30,6 +31,7 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 let wakeLock: WakeLockSentinel | null = null;
 let refillFrom = 0; // power3s refills for a few seconds after a resume or trainer reconnect: no effort cues meanwhile
 let downloaded = false;
+let pairedEvent: number | undefined; // the Intervals.icu event this ride was started from (not set for a redo)
 
 const world = createWorld($<HTMLCanvasElement>('world'));
 // the ride itself (clock, targets, ERG, spiral protection, pause) lives in engine.ts; this file is the screen around it
@@ -139,6 +141,68 @@ ftpIn.onchange = wIn.onchange = () => {
 };
 wkg();
 
+// --- Intervals.icu: API key, FTP, planned workouts -------------------------------------------
+const icuBtn = $('s-icu'), icuBox = $('icu');
+const icuLabel = () => { icuBtn.textContent = icu.getKey() ? 'Intervals.icu ✓' : 'Connect Intervals.icu'; };
+icuBtn.onclick = () => {
+  const k = prompt('Intervals.icu API key (intervals.icu → Settings → Developer Settings). Leave empty to disconnect.', icu.getKey());
+  if (k === null) return;
+  icu.setKey(k.trim());
+  icuLabel();
+  syncIcu();
+};
+async function syncIcu() {
+  icuBox.hidden = !icu.getKey();
+  if (icuBox.hidden) return;
+  icuBox.textContent = 'Loading your Intervals.icu calendar…';
+  const key = icu.getKey(); // a reply for a key changed meanwhile is dropped
+  try {
+    const [p, cal] = await Promise.all([icu.profile(), icu.calendar()]);
+    if (icu.getKey() !== key) return;
+    if (p.ftp) { settings.ftp = Math.round(p.ftp); ftpIn.value = String(settings.ftp); }
+    if (p.weight) { settings.weight = p.weight; showWeight(); }
+    if (p.ftp || p.weight) { settings.save(); wkg(); }
+    const groups: [string, icu.PlannedWorkout[], boolean?][] = [['Today', cal.today, true], ['To catch up', cal.late], ['Upcoming', cal.upcoming], ['Done', cal.done]];
+    icuBox.replaceChildren();
+    for (const [title, ws, hot] of groups) {
+      if (!ws.length) continue;
+      const row = Object.assign(document.createElement('div'), { className: 'list' });
+      row.append(...ws.map((x) => {
+        const b = card(x.name, x.done ? `${x.date} · ride it again` : x.date, () => startPlanned(x), x.secs ? hud.fmt(x.secs) : '');
+        b.classList.add('free');
+        if (hot) b.classList.add('hot');
+        // the same zone-coloured step profile as the built-in sessions, once the .zwo is in
+        plannedWorkout(x).then((w) => {
+          const cv = document.createElement('canvas');
+          cv.width = 500; cv.height = 120;
+          hud.drawProfile(cv, w);
+          b.classList.remove('free');
+          b.append(cv);
+        }, () => {});
+        return b;
+      }));
+      icuBox.append(Object.assign(document.createElement('small'), { className: 'label', textContent: title }), row);
+    }
+    if (!icuBox.children.length) icuBox.textContent = 'No planned workouts in the next or last 14 days.';
+  } catch (e) { if (icu.getKey() === key) icuBox.textContent = (e as Error).message; }
+}
+// a click loads the planned workout as a .zwo and rides it like an imported session; "Done" ones are redone, unpaired.
+// A planned workout named like the built-in ramp test rides that test, so it ends on failure and proposes the FTP.
+const planned = new Map<number, Promise<Workout>>(); // event id → its workout, fetched once for the card and the ride
+function plannedWorkout(x: icu.PlannedWorkout): Promise<Workout> {
+  const ramp = workouts.find((r) => r.test === 'ramp');
+  if (ramp && x.name.toLowerCase().startsWith(ramp.name.toLowerCase())) return Promise.resolve(ramp);
+  if (!planned.has(x.id)) planned.set(x.id, icu.zwo(x.id).then((z) => ({ ...parseZwo(z, x.name), id: `icu-${x.id}`, name: x.name })));
+  return planned.get(x.id)!;
+}
+async function startPlanned(x: icu.PlannedWorkout) {
+  let w: Workout;
+  try { w = await plannedWorkout(x); } catch (e) { planned.delete(x.id); alert((e as Error).message); return; }
+  startRide(w, x.done ? undefined : x.id);
+}
+icuLabel();
+syncIcu();
+
 // Imported sessions first (usually today's), then the built-ins, then free rides and the Import card.
 const list = $('list'), zwoIn = $<HTMLInputElement>('zwo-file');
 function card(name: string, sub: string, onclick: () => void, time = '', tag?: Tag) {
@@ -234,9 +298,9 @@ else if (saved) {
 // Built-in session id (imported ones as "imported", their names can be personal) and minutes ridden, nothing else.
 const track = (event: string, data: Record<string, string | number | boolean>) =>
   (window as { umami?: { track(e: string, d: object): void } }).umami?.track(event, data);
-const sessionId = (w: Workout) => (w.id.startsWith('zwo-') ? 'imported' : w.id);
+const sessionId = (w: Workout) => (w.id.startsWith('zwo-') ? 'imported' : w.id.startsWith('icu-') ? 'intervals' : w.id);
 
-async function startRide(w: Workout) {
+async function startRide(w: Workout, eventId?: number) {
   if (!SIM && [trainer, hrStrap, powerMeter].every((s) => s.status === 'idle')) {
     if (confirm('No sensors connected. Continue in demo mode? The trainer, heart rate and rider will be simulated.')) location.search = `?demo=1&w=${encodeURIComponent(w.id)}`;
     return;
@@ -248,6 +312,7 @@ async function startRide(w: Workout) {
   audio.unlock();
   const r = routeById(w.route), s = skinFor(r);
   if (route?.data !== r || world.skin !== s) await world.show(r, s);
+  pairedEvent = eventId;
   rec.start(`Croissant Ride — ${w.name}${DEMO ? DEMO_TAG : ''}`);
   ride.start(w);
   track('ride-start', { workout: sessionId(w), demo: DEMO });
@@ -496,7 +561,10 @@ function finish() {
       + `<small>75 % of your best minute. For most riders FTP sits between ${Math.round(best * 0.72)} and ${Math.round(best * 0.77)} W.`
       + `${Math.abs(ftp / was - 1) > 0.25 ? ' The old setting was far off, so the steps were the wrong size: test again another day for a closer number.' : ''}</small>`;
     save.className = 'primary'; save.textContent = `Set FTP to ${ftp} W`;
-    save.onclick = () => { settings.ftp = ftp; settings.save(); save.disabled = true; save.textContent = 'FTP saved ✓'; };
+    save.onclick = () => {
+      settings.ftp = ftp; settings.save(); save.disabled = true; save.textContent = 'FTP saved ✓';
+      if (icu.getKey()) icu.setFtp(ftp).then(() => { save.textContent = 'FTP saved ✓ · sent to Intervals.icu'; }, (e) => { save.textContent = `FTP saved ✓ · not sent: ${e.message}`; });
+    };
     box.querySelector('span')!.after(save);
   }
   const download = () => {
@@ -508,6 +576,16 @@ function finish() {
     downloaded = true;
   };
   $('btn-download').onclick = download;
+  // with an Intervals.icu key, the ride goes up by itself (the "Post to" buttons stay as they are)
+  const icuNote = $('sum-icu');
+  icuNote.hidden = DEMO || !icu.getKey();
+  if (!icuNote.hidden && st.secs < 300) icuNote.textContent = 'Under 5 minutes, so not sent to Intervals.icu. Post it below if you want it.';
+  else if (!icuNote.hidden) {
+    icuNote.textContent = 'Sending to Intervals.icu…';
+    icu.upload(fit, $('sum-title').textContent!, pairedEvent).then(
+      () => { icuNote.textContent = 'Sent to Intervals.icu ✓'; rec.clearSaved(); downloaded = true; }, // posted: nothing to recover, safe to leave
+      (e) => { icuNote.textContent = `Not sent to Intervals.icu: ${e.message}`; });
+  }
   const caption = [
     [$('sum-title').textContent, hud.fmt(st.secs), `${Math.round(st.avgPower)} W avg`, `${Math.round(st.np)} W NP`, `TSS ${st.tss.toFixed(0)}`, st.avgHr ? `${Math.round(st.avgHr)} bpm avg` : ''].filter(Boolean).join(' · '),
     `Ridden on Croissant Ride, a free trainer app in the browser → ${location.host}`,

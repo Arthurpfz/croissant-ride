@@ -1,7 +1,7 @@
 import { connectSensor, subscribe, type Sensor } from './ble';
 import { beats, reading } from '../state';
 
-export const hrStrap: Sensor = { name: '', status: 'idle' };
+export const hrStrap: Sensor = { role: 'hr', name: '', status: 'idle' };
 
 // Straps send the odd junk value (57 bpm mid-interval, often right after contact returns). A jump of more than
 // 25 bpm from the last good reading only counts once the next reading confirms it; a real change survives that.
@@ -12,7 +12,7 @@ function plausible(bpm: number) {
   return true;
 }
 
-export const connectHr = (device?: BluetoothDevice) =>
+export const connectHr = (device?: BluetoothDevice, signal?: AbortSignal) =>
   connectSensor(hrStrap, 'heart_rate', async (server) => {
     await subscribe(server, 'heart_rate', 'heart_rate_measurement', (v) => {
       const f = v.getUint8(0);
@@ -27,4 +27,4 @@ export const connectHr = (device?: BluetoothDevice) =>
       for (let i = (f & 1 ? 3 : 2) + (f & 8 ? 2 : 0); i + 1 < v.byteLength; i += 2) rr.push(Math.round(v.getUint16(i, true) * 1000 / 1024));
       beats(rr);
     });
-  }, device);
+  }, device, signal);

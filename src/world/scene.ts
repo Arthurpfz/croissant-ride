@@ -7,6 +7,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { route, setRoute } from './route';
 import { terrainOf, type RouteData, type SkinData } from './packs';
 import { buildSkin, type BuiltSkin } from './skin';
+import { lite } from './kit';
 import { token } from '../tokens';
 
 export function createWorld(canvas: HTMLCanvasElement) {
@@ -29,8 +30,15 @@ export function createWorld(canvas: HTMLCanvasElement) {
   const sun = new THREE.DirectionalLight();
   const sunFrom = new THREE.Vector3();
   sun.castShadow = true;
-  sun.shadow.mapSize.set(1024, 1024);
-  Object.assign(sun.shadow.camera, { left: -12, right: 12, top: 12, bottom: -12, near: 1, far: 120 });
+  let reach = 0; // half the shadow box's side: just the rider, or wide enough for the trees and houses beside the road
+  function shadowBox(r = 12) {
+    if (r === reach) return;
+    reach = r;
+    Object.assign(sun.shadow.camera, { left: -r, right: r, top: r, bottom: -r, near: 1, far: 100 + r * 2 }).updateProjectionMatrix();
+    sun.shadow.mapSize.setScalar(r > 12 && !lite ? 2048 : 1024);
+    sun.shadow.map?.dispose();
+    sun.shadow.map = null;
+  }
   scene.add(hemi, sun, sun.target);
   scene.fog = fog;
   scene.background = new THREE.Color();
@@ -69,7 +77,8 @@ export function createWorld(canvas: HTMLCanvasElement) {
     fog.color.set(s.fog.color); fog.near = s.fog.near; fog.far = s.fog.far;
     (scene.background as THREE.Color).set(s.fog.color);
     hemi.color.set(l.sky); hemi.groundColor.set(l.ground); hemi.intensity = l.ambient;
-    sun.color.set(l.sun); sun.intensity = l.sunIntensity; sunFrom.set(...l.sunFrom);
+    sun.color.set(l.sun); sun.intensity = l.sunIntensity; sunFrom.set(...l.sunFrom).multiplyScalar(l.shadow ? 1.6 : 1);
+    shadowBox(l.shadow && lite ? 24 : l.shadow);
     if (s.bloom && !composer) {
       composer = new EffectComposer(renderer);
       composer.addPass(new RenderPass(scene, camera));
@@ -123,8 +132,13 @@ export function createWorld(canvas: HTMLCanvasElement) {
       built.sky.position.copy(camPos);
       built.tick(dt, at, flat, camera);
 
-      sun.position.copy(at).add(sunFrom);
       sun.target.position.copy(at);
+      if (reach > 12) { // a wide box sits ahead of the rider and moves by whole shadow pixels, so still shadows don't crawl
+        const px = (reach * 2) / sun.shadow.mapSize.x, toSun = tmp.copy(sunFrom).normalize(), right = new THREE.Vector3().crossVectors(up, toSun).normalize(), above = new THREE.Vector3().crossVectors(toSun, right);
+        const t = sun.target.position.addScaledVector(flat, reach * 0.6);
+        for (const axis of [right, above]) { const d = t.dot(axis); t.addScaledVector(axis, Math.round(d / px) * px - d); }
+      }
+      sun.position.copy(sun.target.position).add(sunFrom);
       if (built.skin.bloom) composer!.render(dt);
       else renderer.render(scene, camera);
     },

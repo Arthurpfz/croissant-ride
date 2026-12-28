@@ -9,7 +9,8 @@ import type { SkinData, TerrainGrid } from './packs';
 import { Rider } from './rider';
 import { fbm, smooth, seeded } from './noise';
 import { buildProps } from './props';
-import { texture, type Tick } from './kit';
+import { still, texture, type Tick } from './kit';
+import { PhotoGround, photoGround, roadside, tarmac } from './ground';
 
 export interface BuiltSkin {
   skin: SkinData;
@@ -25,16 +26,23 @@ export interface BuiltSkin {
 export function buildSkin(skin: SkinData, route: Route, renderer: THREE.WebGLRenderer, grids: TerrainGrid[] = []): BuiltSkin {
   const group = new THREE.Group();
   const rand = seeded(1);
-  const extra: { dispose(): void }[] = []; // GPU objects that are not part of a mesh (env maps)
+  const extra: { dispose(): void }[] = []; // GPU objects that are not part of a mesh (env maps, photo tiles)
+  const ticks: Tick[] = [];
 
   // sky
   const sky = () => (skin.sky.type === 'gradient' ? gradientSky(skin.sky.top, skin.sky.horizon) : nebulaSky(skin.sky.colors));
   const skyGroup = new THREE.Group().add(sky());
+  if (skin.sky.type === 'gradient' && skin.sky.clouds) {
+    const clouds = cloudySky(skin.sky, skin.light);
+    skyGroup.clear().add(clouds);
+    if (!still()) ticks.push((dt) => { clouds.material.uniforms.time.value += dt; });
+  }
   if (skin.sky.stars) skyGroup.add(stars(skin.sky.stars, rand));
   group.add(skyGroup);
 
   // ground
-  let groundAt: BuiltSkin['groundAt'];
+  let groundAt: BuiltSkin['groundAt'], photo: PhotoGround | undefined;
+  const half = (skin.road.style === 'tarmac' ? skin.road.width : ROAD_W) / 2;
   if (skin.ground.type === 'valley') {
     groundAt = valleyHeight(route);
     group.add(...valley(skin.ground, groundAt));
@@ -42,6 +50,12 @@ export function buildSkin(skin: SkinData, route: Route, renderer: THREE.WebGLRen
     const base = Math.min(...route.data.elevation) - 1.2;
     groundAt = toRoad(route, () => base);
     group.add(...ridges(skin.ground, groundAt, base));
+  } else if (skin.ground.type === 'dem' && skin.ground.photo && route.data.tiles) {
+    groundAt = roadside(route, demHeight(grids), half);
+    photo = new PhotoGround(route, grids, skin.ground.haze ?? { color: skin.fog.color, distance: 30000 }, renderer);
+    group.add(...photoGround(photo, grids, route, groundAt, half));
+    extra.push(photo);
+    ticks.push((dt, at) => photo!.tick(dt, at));
   } else if (skin.ground.type === 'dem') {
     groundAt = toRoad(route, demHeight(grids), 6, 30);
     group.add(...dem(skin.ground, grids, route, groundAt));
@@ -49,6 +63,7 @@ export function buildSkin(skin: SkinData, route: Route, renderer: THREE.WebGLRen
 
   // road
   if (skin.road.style === 'asphalt') group.add(...asphalt(skin.road, route, rand));
+  else if (skin.road.style === 'tarmac') { if (photo) group.add(...tarmac(skin.road, route, photo, rand)); }
   else if (skin.road.style === 'lines') group.add(...lines(skin.road, route));
   else {
     // reflections of the sky on the glass
@@ -60,14 +75,15 @@ export function buildSkin(skin: SkinData, route: Route, renderer: THREE.WebGLRen
     group.add(...glass(skin.road, route, env.texture));
   }
 
-  const props = buildProps(skin.props, route, groundAt, rand);
+  const props = buildProps(skin.props, route, groundAt, rand, { half, photo });
   group.add(props.group);
+  ticks.push(props.tick);
 
   const rider = new Rider(skin.rider, skin.bike);
   group.add(rider.group);
 
   return {
-    skin, group, sky: skyGroup, rider, groundAt, tick: props.tick, targets: props.targets,
+    skin, group, sky: skyGroup, rider, groundAt, tick: (dt, at, forward, camera) => { for (const t of ticks) t(dt, at, forward, camera); }, targets: props.targets,
     dispose() {
       group.traverse((o) => {
         const m = o as THREE.Mesh;
@@ -97,6 +113,40 @@ function gradientSky(topHex: string, horizonHex: string) {
   }
   geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   return new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false }));
+}
+
+// a clear mountain sky: the gradient, a glow round the sun and drifting fair-weather clouds (`clouds` 0–1: how many),
+// lit from the sun's side
+function cloudySky(s: Extract<SkinData['sky'], { type: 'gradient' }>, light: SkinData['light']) {
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, fog: false,
+    uniforms: { top: { value: new THREE.Color(s.top) }, horizon: { value: new THREE.Color(s.horizon) }, sun: { value: new THREE.Vector3(...light.sunFrom).normalize() }, sunCol: { value: new THREE.Color(light.sun) }, cover: { value: s.clouds }, time: { value: 0 } },
+    vertexShader: `varying vec3 vDir; void main() { vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `
+      uniform vec3 top, horizon, sun, sunCol; uniform float cover, time; varying vec3 vDir;
+      float h(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+      float n(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
+      float puff(vec2 p) { // broad fields of cloud with billowing edges
+        float s = 0.0, w = 0.5; vec2 q = p;
+        for (int k = 0; k < 5; k++) { s += w * n(q); q = mat2(1.6, 1.2, -1.2, 1.6) * q + 3.1; w *= 0.5; }
+        return smoothstep(0.62 - 0.26 * cover, 0.95 - 0.2 * cover, s + 0.22 * n(p * 0.35));
+      }
+      void main() {
+        vec3 d = normalize(vDir);
+        float up = max(d.y, 0.0), s = max(dot(d, sun), 0.0);
+        vec3 col = mix(horizon, top, pow(up, 0.45));
+        col += sunCol * (0.10 * pow(s, 5.0) + 0.22 * pow(s, 40.0) + 1.2 * pow(s, 900.0));
+        if (d.y > 0.0) {
+          vec2 p = d.xz / (d.y + 0.16) * 1.5 + vec2(time * 0.0022, time * 0.0009);
+          float c = puff(p), lit = clamp(0.62 + 1.3 * (c - puff(p + normalize(sun.xz) * 0.12)), 0.0, 1.0);
+          col = mix(col, mix(mix(top, vec3(0.62, 0.66, 0.72), 0.75), vec3(1.0, 0.98, 0.95), lit), c * smoothstep(0.015, 0.2, d.y) * 0.92);
+        }
+        gl_FragColor = vec4(col, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  });
+  return new THREE.Mesh(new THREE.SphereGeometry(SKY_R, 32, 16), mat);
 }
 
 // deep-space backdrop: three colours mixed by 3D value-noise clouds, brighter along a tilted band
@@ -245,20 +295,9 @@ function dem(g: Extract<SkinData['ground'], { type: 'dem' }>, all: TerrainGrid[]
     }
     return geo;
   })];
-  // a skin with `photo` drapes each grid's aerial photo over its mesh (the strip takes the finest grid's) instead
-  const photos = g.photo ? grids.map((grid) => grid.image && Object.assign(new THREE.Texture(grid.image), { colorSpace: THREE.SRGBColorSpace, anisotropy: 8, needsUpdate: true })) : [];
-  return geos.map((geo, m) => {
+  return geos.map((geo) => {
     geo.computeVertexNormals();
     const pos = geo.attributes.position, nrm = geo.attributes.normal, cols: number[] = [];
-    const map = photos[Math.max(0, m - 1)], grid = grids[Math.max(0, m - 1)];
-    if (map) {
-      const uv: number[] = [];
-      for (let i = 0; i < pos.count; i++) uv.push((pos.getX(i) - grid.x0) / ((grid.nx - 1) * grid.cell), 1 - (pos.getZ(i) - grid.z0) / ((grid.nz - 1) * grid.cell));
-      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-      const mesh = new THREE.Mesh(geo, photoGround(map));
-      mesh.receiveShadow = true;
-      return mesh;
-    }
     for (let i = 0; i < pos.count; i++) {
       const x = pos.getX(i), z = pos.getZ(i), h = pos.getY(i), ny = nrm.getY(i), north = -nrm.getZ(i);
       const n1 = fbm(x / 180, z / 180), n2 = fbm(x / 45, z / 45);
@@ -275,34 +314,6 @@ function dem(g: Extract<SkinData['ground'], { type: 'dem' }>, all: TerrainGrid[]
     mesh.receiveShadow = true;
     return mesh;
   });
-}
-
-// Ground wearing an aerial photo. The photo brings its own light and shadows, so half of it shows unlit and the sun
-// only models the rest; a photo pixel is metres wide, so near the camera a fine grain (one noise tile at three
-// sizes) stands in for the grass and stones it cannot show.
-let grain: THREE.Texture | undefined; // shared by every skin, never freed (256 px)
-function photoGround(map: THREE.Texture) {
-  if (!grain) {
-    const cv = document.createElement('canvas'), rand = seeded(7);
-    cv.width = cv.height = 256;
-    const g = cv.getContext('2d')!, px = g.createImageData(256, 256);
-    for (let i = 0; i < px.data.length; i += 4) { px.data[i] = px.data[i + 1] = px.data[i + 2] = rand() * 255; px.data[i + 3] = 255; }
-    g.putImageData(px, 0, 0);
-    grain = texture(cv);
-    grain.colorSpace = THREE.NoColorSpace;
-  }
-  const mat = new THREE.MeshLambertMaterial({ map, emissiveMap: map, emissive: '#808080' });
-  mat.onBeforeCompile = (sh) => {
-    sh.uniforms.grain = { value: grain };
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vGround;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGround = (modelMatrix * vec4(position, 1.0)).xz;');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D grain;\nvarying vec2 vGround;')
-      .replace('#include <map_fragment>', `#include <map_fragment>
-        float fine = texture2D(grain, vGround / 5.0).r + texture2D(grain, vGround / 23.0).r, patches = texture2D(grain, vGround / 190.0).r;
-        float d = length(vViewPosition);
-        diffuseColor.rgb *= mix(1.0, 0.55 + 0.45 * fine, 1.0 - smoothstep(30.0, 250.0, d)) * mix(1.0, 0.85 + 0.3 * patches, 1.0 - smoothstep(200.0, 1500.0, d));`);
-  };
-  return mat;
 }
 
 // ground mesh of every `cell`-sized square within `r` m of the road

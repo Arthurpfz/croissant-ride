@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import type { RouteData } from './packs';
 
 const CELL = 150; // nearest-road bucket grid (m)
-type Sample = { x: number; z: number; e: number };
+type Sample = { x: number; z: number; e: number; i: number };
 const key = (cx: number, cz: number) => (cx + 32768) * 65536 + cz + 32768; // bucket id (numbers: terrain building asks millions of times)
 
 export class Route {
@@ -23,7 +23,7 @@ export class Route {
     const n = Math.max(1200, Math.ceil(this.length / 5)), last = data.oneWay ? n - 1 : n;
     this.samples = Array.from({ length: n }, (_, i) => {
       const p = this.curve.getPointAt(i / last);
-      return { x: p.x, z: p.z, e: this.profile(i / last) };
+      return { x: p.x, z: p.z, e: this.profile(i / last), i };
     });
     for (const s of this.samples) {
       const k = key(Math.floor(s.x / CELL), Math.floor(s.z / CELL));
@@ -65,16 +65,26 @@ export class Route {
     return { pos: out, tangent: tangent.normalize() };
   }
 
+  // the nearest point of the road: how far it is, its elevation and where it is along `samples` (a fraction between two)
   nearRoad(x: number, z: number) {
     const cx = Math.floor(x / CELL), cz = Math.floor(z / CELL);
-    let best = Infinity, e = 0;
+    let best = Infinity, near: Sample | undefined;
     for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
       for (const s of this.buckets.get(key(cx + i, cz + j)) ?? []) {
         const d = (s.x - x) ** 2 + (s.z - z) ** 2;
-        if (d < best) { best = d; e = s.e; }
+        if (d < best) { best = d; near = s; }
       }
     }
-    return { dist: Math.sqrt(best), e };
+    if (!near) return { dist: Infinity, e: 0, at: 0 };
+    let { e, i: at } = near;
+    for (const i of [near.i - 1, near.i + 1]) {
+      const o = this.samples[i];
+      if (!o) continue;
+      const dx = o.x - near.x, dz = o.z - near.z, t = Math.min(1, ((x - near.x) * dx + (z - near.z) * dz) / (dx * dx + dz * dz || 1));
+      const d = t > 0 ? (near.x + dx * t - x) ** 2 + (near.z + dz * t - z) ** 2 : Infinity;
+      if (d < best) { best = d; e = near.e + (o.e - near.e) * t; at = near.i + (i - near.i) * t; }
+    }
+    return { dist: Math.sqrt(best), e, at };
   }
 }
 

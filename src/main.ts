@@ -159,7 +159,7 @@ async function syncIcu() {
   const key = icu.getKey(); // a reply for a key changed meanwhile is dropped
   try {
     const [p, cal] = await Promise.all([icu.profile(), icu.calendar()]);
-    if (icu.getKey() !== key) return;
+    if (icu.getKey() !== key || ride.mode !== 'start') return; // never change the FTP under a running ride
     if (p.ftp) { settings.ftp = Math.round(p.ftp); ftpIn.value = String(settings.ftp); }
     if (p.weight) { settings.weight = p.weight; showWeight(); }
     if (p.ftp || p.weight) { settings.save(); wkg(); }
@@ -564,7 +564,7 @@ function finish() {
     save.className = 'primary'; save.textContent = `Set FTP to ${ftp} W`;
     save.onclick = () => {
       settings.ftp = ftp; settings.save(); save.disabled = true; save.textContent = 'FTP saved ✓';
-      if (icu.getKey()) icu.setFtp(ftp).then(() => { save.textContent = 'FTP saved ✓ · sent to Intervals.icu'; }, (e) => { save.textContent = `FTP saved ✓ · not sent: ${e.message}`; });
+      if (!SIM && icu.getKey()) icu.setFtp(ftp).then(() => { save.textContent = 'FTP saved ✓ · sent to Intervals.icu'; }, (e) => { save.textContent = `FTP saved ✓ · not sent: ${e.message}`; });
     };
     box.querySelector('span')!.after(save);
   }
@@ -577,9 +577,9 @@ function finish() {
     downloaded = true;
   };
   $('btn-download').onclick = download;
-  // with an Intervals.icu key, the ride goes up by itself (the "Post to" buttons stay as they are)
+  // with an Intervals.icu key, a real ride goes up by itself (the "Post to" buttons stay as they are)
   const icuNote = $('sum-icu');
-  icuNote.hidden = DEMO || !icu.getKey();
+  icuNote.hidden = SIM || !icu.getKey();
   if (!icuNote.hidden && st.secs < 300) icuNote.textContent = 'Under 5 minutes, so not sent to Intervals.icu. Post it below if you want it.';
   else if (!icuNote.hidden) {
     icuNote.textContent = 'Sending to Intervals.icu…';
@@ -607,7 +607,9 @@ function finish() {
 
 // demo started from a workout pick: ride it right away, back on the plain address so a reload leaves the demo
 if (DEMO && params.has('w')) {
-  const w = [...loadImported(), ...workouts].find((x) => x.id === params.get('w'));
+  const id = params.get('w')!;
+  const w = id.startsWith('icu-') ? icu.zwo(Number(id.slice(4))).then((z) => ({ ...parseZwo(z, 'Planned session'), id }))
+    : [...loadImported(), ...workouts].find((x) => x.id === id);
   history.replaceState(null, '', location.pathname);
-  if (w) backdrop.then(() => startRide(w));
+  Promise.all([w, backdrop]).then(([w]) => w && startRide(w), (e) => alert((e as Error).message));
 }

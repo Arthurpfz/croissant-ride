@@ -1,17 +1,17 @@
 import * as THREE from 'three';
 import type { Route } from '../route';
-import { beside, texture, type Ground } from '../kit';
+import { beside, texture, type Ground, type Rand, type Site } from '../kit';
 import { croissant } from './village';
 
 // A cyclists' marker post every km of a climb (distance to the summit, gradient of the next km), and at the top a
 // small car park where you turn round, with the col's sign (a croissant hides on its back)
-export default function markers(p: { name: string; face: string; cap: string; summit: string; altitude: number; board: string; plaza: string }, route: Route, ground: Ground) {
+export default function markers(p: { name: string; face: string; cap: string; summit: string; altitude: number; board: string; plaza: string }, route: Route, ground: Ground, _r: Rand, site: Site) {
   const group = new THREE.Group();
   const post = new THREE.BoxGeometry(0.55, 1.6, 0.22).translate(0, 0.8, 0), cap = new THREE.BoxGeometry(0.57, 0.22, 0.24).translate(0, 1.71, 0);
   const capMat = new THREE.MeshLambertMaterial({ color: p.cap }), bodyMat = new THREE.MeshLambertMaterial({ color: p.face });
   const ground0 = (x: number, z: number, y: number) => Math.min(y, ground?.(x, z) ?? y);
   for (let d = 0; d < route.length - 300; d += 1000) {
-    const at = beside(route, d, 4.4), left = (route.length - d) / 1000;
+    const at = beside(route, d, site.half + 0.9), left = (route.length - d) / 1000;
     const grade = ((route.elevAt(Math.min(route.length, d + 1000)) - route.elevAt(d)) / Math.min(1000, route.length - d)) * 100;
     const cv = document.createElement('canvas');
     cv.width = 128; cv.height = 256;
@@ -26,7 +26,7 @@ export default function markers(p: { name: string; face: string; cap: string; su
     face.position.set(0, 1.0, -0.115);
     face.rotation.y = Math.PI; // faces the rider coming up
     const m = new THREE.Group().add(new THREE.Mesh(post, bodyMat), new THREE.Mesh(cap, capMat), face);
-    m.position.set(at.x, at.y - 0.95, at.z); // on the road's shoulder slope
+    m.position.set(at.x, site.photo ? ground!(at.x, at.z) - 0.3 : at.y - 0.95, at.z); // on the photo's ground, or the road's shoulder slope
     m.rotation.y = at.yaw;
     group.add(m);
   }

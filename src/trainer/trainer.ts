@@ -29,7 +29,7 @@ const drivers: TrainerDriver[] = [ftms]; // first match wins
 // ?observe=1 — read-only: never take control (lets another app keep driving the trainer)
 export const OBSERVE = new URLSearchParams(location.search).has('observe');
 
-export const trainer: Sensor = { name: '', status: 'idle' };
+export const trainer: Sensor = { role: 'trainer', name: '', status: 'idle' };
 let active: TrainerControl | null = null;
 let lastErg = -1;
 let lastGrade = NaN;
@@ -40,7 +40,7 @@ const io: TrainerIO = {
   hr: (bpm) => { if (hrStrap.status === 'idle') reading(trainer, 'hr', bpm); },
 };
 
-export const connectTrainer = (device?: BluetoothDevice) =>
+export const connectTrainer = (device?: BluetoothDevice, signal?: AbortSignal) =>
   connectSensor(trainer, drivers.map((d) => d.service), async (server) => {
     // ask for each driver's service directly: Bluefy reports service UUIDs in its own format (uppercase/short)
     let d: TrainerDriver | undefined;
@@ -50,7 +50,7 @@ export const connectTrainer = (device?: BluetoothDevice) =>
     await d.setup(server, io, !OBSERVE);
     active = d;
     if (DEBUG) console.info('trainer driver', d.name);
-  }, device);
+  }, device, signal);
 
 // ?sim=1: the simulated trainer goes through the same plug as a real one
 export function useSimulator(mute: Set<string>) {

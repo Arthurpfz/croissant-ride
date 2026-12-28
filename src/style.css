@@ -346,5 +346,6 @@ body.mini { height: 100vh; display: grid; grid-template-columns: auto minmax(0, 
 /* Intervals.icu: calendar groups on the start screen (cards reuse .wo), the key button, the summary's send status */
 #icu { margin-top: var(--space-14); display: flex; flex-direction: column; gap: var(--space-5); color: var(--muted); font-size: var(--fs-body); }
 #icu[hidden], #sum-icu[hidden] { display: none; }
+#icu .wo { color: var(--text); }
 .wo.hot { border-color: var(--accent); }
 #sum-icu { margin: 0; color: var(--muted); font-size: var(--fs-body); }

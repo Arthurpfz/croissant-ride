@@ -7,14 +7,16 @@ export interface RouteData {
   elevation: number[]; // metres, evenly spaced along the road (a loop wraps around)
   oneWay?: boolean; // ride to the end, turn round, ride back
   skin?: string; // the route's default skin (`W` cycles the others that fit it)
-  terrain?: Grid[]; // real ground heights, finest grid first
+  terrain?: Grid[]; // real ground heights, finest grid first; `sparse` grids after them
   scenery?: string | Scenery; // what stands beside the road: a file in the route's folder, loaded with the terrain
   licence?: string;
   credit?: string;
 }
 // a height grid in a route folder: Uint16 decimetres, row by row (z), west → east (x)
 // `photo`: an aerial photo of the same rectangle (north up), for skins that drape it over the ground
-export interface Grid { file: string; photo?: string; x0: number; z0: number; nx: number; nz: number; cell: number }
+// `sparse`: heights for the ground beside the road only, never drawn as a mesh of its own. The file holds just the
+// cells near the road, row by row: [number of runs, then per run: first column, length, heights]; 0 = no height.
+export interface Grid { file: string; photo?: string; x0: number; z0: number; nx: number; nz: number; cell: number; sparse?: boolean }
 export type TerrainGrid = Grid & { h: Uint16Array; image?: HTMLImageElement };
 
 // Real-world scenery for skins to draw their own way. buildings: [x, z, short side, long side, y rotation (°: the
@@ -69,7 +71,7 @@ export function terrainOf(r: RouteData, photo = false) {
   if (!terrains.has(id)) terrains.set(id, Promise.all((r.terrain ?? []).map(async (g) => {
     const image = photo && g.photo ? Object.assign(new Image(), { src: await url(g.photo) }) : undefined;
     const [h] = await Promise.all([fetch(await url(g.file)).then((f) => f.arrayBuffer()), image?.decode()]);
-    return { ...g, h: new Uint16Array(h), image };
+    return { ...g, h: g.sparse ? unpack(new Uint16Array(h), g) : new Uint16Array(h), image };
   })).then(async (grids) => {
     if (typeof r.scenery === 'string') {
       const s: Scenery = await (await fetch(await url(r.scenery))).json();
@@ -79,6 +81,15 @@ export function terrainOf(r: RouteData, photo = false) {
     return grids;
   }));
   return terrains.get(id)!;
+}
+function unpack(runs: Uint16Array, g: Grid) {
+  const h = new Uint16Array(g.nx * g.nz);
+  for (let j = 0, k = 0; j < g.nz; j++) for (let r = runs[k++]; r > 0; r--) {
+    const i0 = runs[k++], n = runs[k++];
+    h.set(runs.subarray(k, k + n), j * g.nx + i0);
+    k += n;
+  }
+  return h;
 }
 // the widest aerial photo loaded for a route so far: the minimap's backdrop
 const mapPhotos = new Map<string, TerrainGrid | undefined>();

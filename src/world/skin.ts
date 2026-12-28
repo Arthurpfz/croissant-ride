@@ -206,24 +206,27 @@ function valley(g: Extract<SkinData['ground'], { type: 'valley' }>, height: Heig
   return [terrain, water];
 }
 
-// real ground from a route's height grids (bilinear; the finest grid that covers the point wins)
+// real ground from a route's height grids (bilinear; the finest grid that has the point wins)
 function demHeight(grids: TerrainGrid[]): Height {
+  const finest = [...grids].sort((a, b) => a.cell - b.cell);
   return (x, z) => {
-    for (const g of grids) {
+    for (const g of finest) {
       const fx = (x - g.x0) / g.cell, fz = (z - g.z0) / g.cell;
       if (fx < 0 || fz < 0 || fx > g.nx - 1 || fz > g.nz - 1) continue;
       const i = Math.min(g.nx - 2, Math.floor(fx)), j = Math.min(g.nz - 2, Math.floor(fz)), u = fx - i, v = fz - j, k = j * g.nx + i, h = g.h;
+      if (g.sparse && !(h[k] && h[k + 1] && h[k + g.nx] && h[k + g.nx + 1])) continue;
       return ((h[k] * (1 - u) + h[k + 1] * u) * (1 - v) + (h[k + g.nx] * (1 - u) + h[k + g.nx + 1] * u) * v) / 10;
     }
     return 0;
   };
 }
 
-// A 5 m strip along the road (the grids' 15 m is too coarse for a road cut into a steep slope and its hairpin banks),
-// then one mesh per grid. Each mesh sinks out of sight under the finer one; all coloured by height, steepness and the
+// A 5 m strip along the road (on the route's 5 m `sparse` grid where it has one: 15 m is too coarse for a road cut into
+// a steep slope and its hairpin banks), then one mesh per other grid. Each mesh sinks out of sight under the finer one; all coloured by height, steepness and the
 // way a slope faces.
 const STRIP = 120;
-function dem(g: Extract<SkinData['ground'], { type: 'dem' }>, grids: TerrainGrid[], route: Route, height: Height) {
+function dem(g: Extract<SkinData['ground'], { type: 'dem' }>, all: TerrainGrid[], route: Route, height: Height) {
+  const grids = all.filter((grid) => !grid.sparse);
   const meadow = g.meadow.map((h) => new THREE.Color(h));
   const alpine = new THREE.Color(g.alpine), scree = new THREE.Color(g.scree), rock = new THREE.Color(g.rock), snow = new THREE.Color(g.snow), c = new THREE.Color();
   const geos = [strip(route, height, STRIP), ...grids.map((grid, k) => {

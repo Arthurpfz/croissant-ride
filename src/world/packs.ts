@@ -77,21 +77,24 @@ export const skinById = (id?: string | null) => skins.find((s) => s.id === id) ?
 const terrains = new Map<string, Promise<TerrainGrid[]>>();
 export function terrainOf(r: RouteData, photo = false) {
   const id = `${r.id}:${photo}`, url = (f: string) => gridFiles[`../../worlds/routes/${r.id}/${f}`]();
-  if (!terrains.has(id)) terrains.set(id, Promise.all((r.terrain ?? []).filter((g) => photo || !g.near).map(async (g) => {
+  const grids = async () => Promise.all((r.terrain ?? []).filter((g) => photo || !g.near).map(async (g) => {
     const image = photo && g.photo ? Object.assign(new Image(), { src: await url(g.photo) }) : undefined;
     const [h] = await Promise.all([fetch(await url(g.file)).then((f) => f.arrayBuffer()), image?.decode()]);
     return { ...g, h: g.sparse ? unpack(new Uint16Array(h), g) : new Uint16Array(h), image };
-  })).then(async (grids) => {
-    if (typeof r.scenery === 'string') {
-      const s: Scenery = await (await fetch(await url(r.scenery))).json();
-      r.scenery = { ...s, forest: Uint8Array.from(atob(s.forest as string), (c) => c.charCodeAt(0)) };
-    }
-    if (photo && typeof r.trees === 'string') {
-      const b = await (await fetch(await url(r.trees))).arrayBuffer(), n = b.byteLength / 5;
-      r.trees = { xz: new Uint16Array(b, 0, n * 2), h: new Uint8Array(b, n * 4) };
-    }
-    if (photo) mapPhotos.set(r.id, grids.findLast((g) => g.image));
-    return grids;
+  }));
+  const scenery = async () => {
+    if (typeof r.scenery !== 'string') return;
+    const s: Scenery = await (await fetch(await url(r.scenery))).json();
+    r.scenery = { ...s, forest: Uint8Array.from(atob(s.forest as string), (c) => c.charCodeAt(0)) };
+  };
+  const trees = async () => {
+    if (!photo || typeof r.trees !== 'string') return;
+    const b = await (await fetch(await url(r.trees))).arrayBuffer(), n = b.byteLength / 5;
+    r.trees = { xz: new Uint16Array(b, 0, n * 2), h: new Uint8Array(b, n * 4) };
+  };
+  if (!terrains.has(id)) terrains.set(id, Promise.all([grids(), scenery(), trees()]).then(([list]) => {
+    if (photo) mapPhotos.set(r.id, list.findLast((g) => g.image));
+    return list;
   }));
   return terrains.get(id)!;
 }

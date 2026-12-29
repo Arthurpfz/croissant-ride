@@ -11,7 +11,16 @@ import { lite } from './kit';
 import { token } from '../tokens';
 
 export function createWorld(canvas: HTMLCanvasElement) {
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  let renderer: THREE.WebGLRenderer;
+  try { renderer = new THREE.WebGLRenderer({ canvas, antialias: true }); }
+  catch { // no WebGL (e.g. Chrome turns the GPU off after repeated crashes): the route still drives the ride, nothing is drawn
+    let skin: SkinData | undefined;
+    return {
+      renderer: undefined, get skin() { return skin; }, render() {},
+      async show(r: RouteData, s: SkinData) { skin = s; setRoute(r); },
+      async switchSkin(s: SkinData) { skin = s; },
+    };
+  }
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;

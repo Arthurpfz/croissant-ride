@@ -34,6 +34,7 @@ let downloaded = false;
 let pairedEvent: number | undefined; // the Intervals.icu event this ride was started from (not set for a redo)
 
 const world = createWorld($<HTMLCanvasElement>('world'));
+$('no-3d').hidden = !!world.renderer;
 // the ride itself (clock, targets, ERG, spiral protection, pause) lives in engine.ts; this file is the screen around it
 const ride = createRide({
   trainerLost: () => trainer.status === 'lost',
@@ -361,15 +362,16 @@ function changeTarget(d: number) {
   hud.refreshSteps();
 }
 // Plain background: the last stop of the world cycle, on every route. The 3D world is hidden and no longer drawn
-// (easier on slow phones and the battery); remembered across visits.
+// (easier on slow phones and the battery); remembered across visits. Without WebGL it is the only background.
 let plain = false;
 function setPlain(on: boolean) {
-  plain = on;
-  document.body.classList.toggle('plain', on);
+  plain = on || !world.renderer;
+  document.body.classList.toggle('plain', plain);
   try { localStorage.setItem('world-plain', on ? '1' : ''); } catch {}
 }
 try { setPlain(!!localStorage.getItem('world-plain')); } catch {}
 function nextSkin() {
+  if (!world.renderer) { hud.banner('No 3D in this browser right now', 2000); return; }
   const fit = skinsFor(route.data), i = fit.indexOf(world.skin);
   if (!plain && i === fit.length - 1) { setPlain(true); hud.banner('Plain background', 2000); return; }
   const s = fit[plain ? 0 : i + 1];

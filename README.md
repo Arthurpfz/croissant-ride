@@ -10,13 +10,14 @@ One rider, no accounts, no backend: everything stays in your browser.
 
 ## Features
 
-- **ERG workouts:** six built-in sessions in % of FTP, plus Free Ride. Import your own as Zwift-format `.zwo` files (what TrainingPeaks, Intervals.icu and others export), including coach notes and target cadence.
+- **ERG workouts:** eleven built-in sessions in % of FTP, from Zone 2 to VO₂max, plus Free Ride. Import your own as Zwift-format `.zwo` files (what TrainingPeaks, Intervals.icu and others export), including coach notes and target cadence.
 - **Ramp FTP test:** the target rises every minute until you can't hold it; the summary works out your FTP (75 % of your best minute) and saves it on one click.
 - **Live data:** power (3 s average), heart rate, cadence, virtual speed and distance; target, time left in the step and the whole workout as a bar chart.
 - **Rider controls:** target ±10 W, ride a step by feel (ERG off), skip, pause. Keyboard shortcuts; a Bluetooth presentation clicker or the original Zwift Click works as a handlebar remote.
 - **Floating mini window:** watch something in another tab while you ride: a small always-on-top card keeps the watts, heart rate, time left and next step in view (Chrome/Edge; `F` or the ⧉ button).
 - **Cues:** a 3-2-1 countdown, a beep and a spoken summary before each step change. ERG is released automatically when cadence drops too low (and comes back when you spin up).
-- **Worlds:** three switchable looks (night sketch, space, valley), generated in code.
+- **Worlds:** three switchable looks on the flat road (night sketch, space, valley), generated in code.
+- **Col du Galibier:** ride the real climb from Valloire, 18 km at about 7 %, built from IGN height data and aerial photos. The trainer follows the gradient.
 - **Recording:** 1 s samples, saved every 5 s so a crash or closed tab doesn't lose the ride; FIT export with laps per step and heart-rate variability (RR intervals).
 - **Summary:** power against the targets, time in each zone, NP, TSS, average heart rate; "Post to" buttons that download the file and open the site's upload page.
 
@@ -81,7 +82,7 @@ Croissant Ride is free and stays free. If it saves you a subscription, you can [
 ## Help wanted
 
 - **More trainers:** Tacx FE-C over Bluetooth, Wahoo's older trainer protocol, trainers with only a resistance mode. A trainer is one driver file (see [CONTRIBUTING.md](CONTRIBUTING.md)).
-- **Hilly routes:** a route with real climbs for Free Ride.
+- **More climbs:** the Col du Galibier is in; other real climbs are welcome.
 - **Testing on hardware:** reports from other trainers, heart-rate straps and cadence sensors.
 
 ## Contributing
